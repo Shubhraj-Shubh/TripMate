@@ -122,3 +122,7 @@ Create 3 Web Services on [Render](https://render.com):
 - **Dynamic Identity**: User queries ("paid by me", "my balance") dynamically resolve to the authenticated profile from MongoDB.
 - **Human-In-The-Loop (HITL)**: Mutating financial operations (Add/Edit/Delete expenses, Add members) generate interactive proposal cards requiring explicit confirmation.
 - **Chat Deletion Isolation**: The AI agent has **zero tools or permissions** to delete chats or data; deletion is human-only via the UI.
+
+
+---
+*Verified production build & multi-agent architecture documentation updated as of September 2026.*
