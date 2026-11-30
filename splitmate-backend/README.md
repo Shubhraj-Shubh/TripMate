@@ -61,3 +61,24 @@ Whenever an expense is added, edited, or deleted:
    ```bash
    node server.js
    ```
+
+
+## Debt simplification (`controllers/settlement.js`)
+
+`GET /api/trips/:tripId/settlements[?mode=optimal]`
+
+1. Build the debt graph from the expenses as an edge list in integer paise (V = members, E = debt edges).
+2. Net every member in one pass over the edges: O(E). Cycles such as A->B->C->A cancel here.
+3. Pair debtors and creditors with equal amounts through a hash map, then settle the rest with two pointers: O(V).
+
+Total O(V + E), at most V - 1 transfers. Finding the true minimum is NP-hard (it contains
+subset-sum); `mode=optimal` runs an exact bitmask DP over zero-sum groups for up to 16 people.
+The response includes `stats.pairwiseDebts` (what the N x N matrix shows) and `reductionPercent`.
+
+```
+npm test                    # unit tests for the settlement algorithms
+npm run bench:settlements   # reduction on simulated trips (about 80% at 10 people, 90% at 20)
+```
+
+Expense writes use Mongoose optimistic concurrency with retry, so two people adding expenses
+at the same moment never overwrite each other.

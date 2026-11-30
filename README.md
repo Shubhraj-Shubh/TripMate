@@ -1,6 +1,6 @@
 # 🌍 TripMate - Unified AI Travel Planning, Expense Splitting & Multi-Agent Assistant Platform
 
-**TripMate** is a production-grade travel platform combining multi-agent AI itinerary creation, exact group expense splitting with matrix settlement optimization, a friends network, and a FastMCP Human-In-The-Loop AI assistant.
+**TripMate** is a production-grade travel platform combining multi-agent AI itinerary creation, exact group expense splitting with graph-based debt simplification, a friends network, and a FastMCP Human-In-The-Loop AI assistant.
 
 ---
 
@@ -72,7 +72,7 @@ python app.py
 #### C. AI Assistant Backend (Port 8002)
 ```bash
 cd assistant-backend
-pip install fastapi uvicorn google-genai langchain-core langgraph fastmcp pymongo python-dotenv requests pyjwt
+pip install -r requirements.txt   # run inside planner-backend/ and assistant-backend/
 python app.py
 ```
 
@@ -108,7 +108,7 @@ Create 3 Web Services on [Render](https://render.com):
    - Environment: `Python`
    - Build Command: `pip install -r requirements.txt` (or install commands above)
    - Start Command: `uvicorn app:app --host 0.0.0.0 --port $PORT`
-   - Env Vars: `MONGO_URI`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `RAILRADAR_API_KEY`, `CLERK_SECRET_KEY`
+   - Env Vars: `MONGO_URI`, `GEMINI_API_KEY`, `TAVILY_API_KEY`, `RAILRADAR_API_KEY`, `AVIATION_STACK_API_KEY`, `OPENWEATHER_API_KEY`, `CLERK_SECRET_KEY`, `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`
 3. **`assistant-backend`**:
    - Environment: `Python`
    - Build Command: `pip install -r requirements.txt`

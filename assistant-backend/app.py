@@ -8,7 +8,7 @@ from routes.chat import router as chat_router
 app = FastAPI(
     title="TripMate AI Assistant Backend",
     version="3.0.0",
-    description="Production-grade AI Assistant with FastMCP tools, LangGraph checkpointers, and thread history"
+    description="Tool-calling assistant that uses its tools over MCP (FastMCP), with Clerk-verified identity and human-in-the-loop action proposals"
 )
 
 app.add_middleware(

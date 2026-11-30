@@ -18,6 +18,7 @@ const {
   editExpense,
   getExpenseById,
   deleteExpense,
+  getSimplifiedSettlements,
   saveItinerary,
   getMySavedItineraries,
   deleteSavedItinerary,
@@ -44,6 +45,7 @@ router.get('/:tripId/membersExpenseSummary', protect, getTripMembersExpenseSumma
 router.post('/:tripId/expenses', protect, addExpense);
 router.get('/:tripId/expenses', protect, getExpenses); 
 router.get('/:tripId/balanceMatrix', protect, getBalanceMatrix);
+router.get('/:tripId/settlements', protect, getSimplifiedSettlements);
 router.get('/:tripId/my-balances', protect, getMyBalancesInTrip);
 router.put('/:tripId/expenses/:expenseId', protect, editExpense);
 router.get('/:tripId/expenses/:expenseId', protect, getExpenseById);

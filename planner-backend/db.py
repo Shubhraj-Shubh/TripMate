@@ -189,6 +189,8 @@ def get_saved_itineraries_from_db(user_id: str = None) -> list:
     """Fetches all saved itineraries with numerically sorted versions and latest parameters."""
     if db is None:
         return []
+    if not user_id:
+        return []  # plans are always scoped to one owner
     try:
         query = {}
         if user_id:
@@ -251,6 +253,13 @@ def delete_saved_itinerary_from_db(plan_id: str, user_id: str = None) -> bool:
         else:
             query["_id"] = plan_id
         
+        if not user_id:
+            return False  # never delete without knowing the owner
+        owner = [{"user": user_id}, {"user": str(user_id)}]
+        if ObjectId.is_valid(user_id):
+            owner.append({"user": ObjectId(user_id)})
+        query["$or"] = owner
+
         res = db["saveditineraries"].delete_one(query)
         return res.deleted_count > 0
     except Exception as e:

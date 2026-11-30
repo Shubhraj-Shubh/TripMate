@@ -143,16 +143,22 @@ export default function Planner() {
     setTimeout(() => setToast(null), 3500);
   };
 
+  // Every planner call carries the Clerk session token; the backend verifies it
+  // and takes the user id from it (never from the body or a custom header).
+  const plannerHeaders = async (json = true) => {
+    const token = await getToken();
+    return {
+      ...(json ? { 'Content-Type': 'application/json' } : {}),
+      Authorization: `Bearer ${token}`
+    };
+  };
+
   // Fetch saved plans directly from MongoDB via planner-backend
   const fetchSavedPlans = async () => {
     try {
       setLoadingHistory(true);
-      const token = await getToken();
-      const res = await fetch(`${PLANNER_API}/travel/saved?user_id=${userId || ''}`, {
-        headers: { 
-          'Authorization': token ? `Bearer ${token}` : '',
-          'x-user-id': userId || ''
-        }
+      const res = await fetch(`${PLANNER_API}/travel/saved`, {
+        headers: await plannerHeaders(false)
       });
       if (res.ok) {
         const data = await res.json();
@@ -225,13 +231,12 @@ export default function Planner() {
     try {
       const qRes = await fetch(`${PLANNER_API}/travel/questionnaire`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: finalPrompt, user_id: userId || '' })
+        headers: await plannerHeaders(),
+        body: JSON.stringify({ message: finalPrompt })
       });
 
       if (qRes.ok) {
         const qData = await qRes.json();
-        setThreadId(qData.thread_id);
 
         if (qData.is_travel_related === false) {
           setErrorMessage(qData.guardrail_message || "Please provide a valid real destination (e.g. 'Goa', 'Paris', 'Tokyo').");
@@ -266,16 +271,18 @@ export default function Planner() {
     setActiveNodeText('Coordinating specialist agents in parallel...');
     
     abortControllerRef.current = new AbortController();
+    // A new plan always runs on a new graph thread, so it never inherits an old run's trace.
+    const runThreadId = (window.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    setThreadId(runThreadId);
 
     try {
       const res = await fetch(`${PLANNER_API}/travel`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await plannerHeaders(),
         signal: abortControllerRef.current.signal,
         body: JSON.stringify({
           message: promptToRun,
-          thread_id: threadId,
-          user_id: userId || ''
+          thread_id: runThreadId
         })
       });
 
@@ -380,7 +387,7 @@ export default function Planner() {
       try {
         await fetch(`${PLANNER_API}/travel/cancel`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: await plannerHeaders(),
           body: JSON.stringify({ thread_id: threadId })
         });
       } catch (e) {
@@ -402,12 +409,11 @@ export default function Planner() {
       
       const res = await fetch(`${PLANNER_API}/travel/approve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await plannerHeaders(),
         body: JSON.stringify({
           thread_id: threadId,
           approved: false,
           feedback: feedback.trim(),
-          user_id: userId || '',
           trip_constraints: activeTripConstraints
         })
       });
@@ -465,12 +471,11 @@ export default function Planner() {
 
       const res = await fetch(`${PLANNER_API}/travel/approve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: await plannerHeaders(),
         body: JSON.stringify({
           thread_id: threadId,
           approved: true,
           feedback: "",
-          user_id: userId || '',
           trip_constraints: activeTripConstraints
         })
       });
@@ -509,10 +514,7 @@ export default function Planner() {
 
       const res = await fetch(`${PLANNER_API}/travel/save`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-user-id': userId || ''
-        },
+        headers: await plannerHeaders(),
         body: JSON.stringify({
           planId: savedTripId || undefined,
           title: title,
@@ -523,8 +525,7 @@ export default function Planner() {
           version: planVersion,
           status: 'finalized',
           itinerary: itineraryResult,
-          selectedAgents: selectedAgents,
-          user_id: userId || ''
+          selectedAgents: selectedAgents
         })
       });
 
@@ -549,7 +550,8 @@ export default function Planner() {
   const handleDeleteSavedPlan = async (planId) => {
     try {
       const res = await fetch(`${PLANNER_API}/travel/saved/${planId}`, {
-        method: 'DELETE'
+        method: 'DELETE',
+        headers: await plannerHeaders(false)
       });
       if (res.ok) {
         showToast("Plan deleted from MongoDB.", "success");

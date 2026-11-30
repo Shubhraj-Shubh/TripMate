@@ -2,6 +2,15 @@ const User = require('../models/User');
 const Trip = require('../models/Trip');
 const FriendRequest = require('../models/FriendRequest');
 const SavedItinerary = require('../models/SavedItinerary');
+const { buildSettlementPlan } = require('./settlement');
+const {
+  HttpError,
+  sendError,
+  idString,
+  exactCaseInsensitive,
+  mutateTripWithRetry,
+  loadTripForMember
+} = require('./helpers');
 
 // Helper function to incrementally apply or remove an expense from the balanceMatrix in O(Participants)
 function applyExpenseDelta(trip, expense, sign = 1) {
@@ -94,8 +103,8 @@ exports.createTrip = async (req, res) => {
       
       members = await User.find({
         $or: [
-          { username: { $in: cleanInputs.map(u => new RegExp(`^${u}$`, 'i')) } },
-          { email: { $in: cleanInputs.map(e => new RegExp(`^${e}$`, 'i')) } }
+          { username: { $in: exactCaseInsensitive(cleanInputs) } },
+          { email: { $in: exactCaseInsensitive(cleanInputs) } }
         ]
       });
 
@@ -267,219 +276,137 @@ exports.getExpenses = async (req, res) => {
   }
 };
 
+// Validates and normalises an expense body. Throws HttpError on bad input.
+// Shared by add and edit so both enforce exactly the same rules.
+function validateExpenseInput(body, tripMembers) {
+  let { description, amount, paidBy, splitBetween, splits, splitType, category } = body || {};
+
+  amount = Number(amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    throw new HttpError(400, "Amount must be a positive number");
+  }
+
+  if (!Array.isArray(paidBy) || paidBy.length === 0) {
+    throw new HttpError(400, "At least one payer is required");
+  }
+
+  // Consolidate duplicate payers by User ID
+  const payerMap = new Map();
+  for (const p of paidBy) {
+    const uId = String(p?.user?._id || p?.user || '').trim();
+    const amt = Number(p?.amount) || 0;
+    if (uId && amt > 0) {
+      payerMap.set(uId, (payerMap.get(uId) || 0) + amt);
+    }
+  }
+  const cleanPaidBy = Array.from(payerMap.entries()).map(([user, amt]) => ({ user, amount: amt }));
+  if (cleanPaidBy.length === 0) {
+    throw new HttpError(400, "At least one payer with a positive amount is required");
+  }
+  for (const p of cleanPaidBy) {
+    if (!tripMembers.includes(p.user)) {
+      throw new HttpError(400, `Payer ${p.user} is not a member of the trip`);
+    }
+  }
+
+  const totalPaid = cleanPaidBy.reduce((sum, p) => sum + p.amount, 0);
+  if (Math.abs(totalPaid - amount) > 0.05) {
+    throw new HttpError(400, `Total paid (${totalPaid}) must equal the expense amount (${amount})`);
+  }
+
+  let cleanSplitBetween = [];
+  let cleanSplits = [];
+  splitType = splitType === 'exact' ? 'exact' : 'equal';
+
+  if (splitType === 'exact') {
+    if (!Array.isArray(splits) || splits.length === 0) {
+      throw new HttpError(400, "Please specify exact split amounts");
+    }
+    const splitMap = new Map();
+    for (const s of splits) {
+      const uId = String(s?.user?._id || s?.user || '').trim();
+      const amt = Number(s?.amount) || 0;
+      if (uId && amt > 0) {
+        splitMap.set(uId, (splitMap.get(uId) || 0) + amt);
+      }
+    }
+    cleanSplits = Array.from(splitMap.entries()).map(([user, amt]) => ({ user, amount: amt }));
+
+    const totalSplit = cleanSplits.reduce((sum, s) => sum + s.amount, 0);
+    if (Math.abs(totalSplit - amount) > 0.05) {
+      throw new HttpError(400, `Total split sum (₹${totalSplit}) must equal the expense amount (₹${amount})`);
+    }
+    cleanSplitBetween = cleanSplits.map(s => s.user);
+  } else {
+    cleanSplitBetween = Array.from(new Set(
+      (Array.isArray(splitBetween) ? splitBetween : []).map(u => String(u?._id || u || '').trim()).filter(Boolean)
+    ));
+    if (cleanSplitBetween.length === 0) {
+      throw new HttpError(400, "Expense must be split among at least one member");
+    }
+  }
+
+  for (const uId of cleanSplitBetween) {
+    if (!tripMembers.includes(uId)) {
+      throw new HttpError(400, `Split participant ${uId} is not a member of the trip`);
+    }
+  }
+
+  return {
+    description: String(description || '').trim() || 'Expense',
+    amount,
+    paidBy: cleanPaidBy,
+    splitBetween: cleanSplitBetween,
+    splits: cleanSplits,
+    splitType,
+    category: category || 'Food'
+  };
+}
+
+function assertTripMember(trip, userId) {
+  if (!trip.members.some(m => idString(m) === String(userId))) {
+    throw new HttpError(403, "You are not a member of this trip");
+  }
+}
+
 // 6. Add Expense to Trip
 exports.addExpense = async (req, res) => {
   try {
     const { tripId } = req.params;
-    let { description, amount, paidBy, splitBetween, splits, splitType, category } = req.body;
+    const { trip } = await mutateTripWithRetry(tripId, (trip) => {
+      assertTripMember(trip, req.user.id);
+      const newExpense = validateExpenseInput(req.body, trip.members.map(idString));
+      trip.expenses.push(newExpense);
+      applyExpenseDelta(trip, newExpense, 1);
+    });
 
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
-
-    amount = Number(amount);
-    if (isNaN(amount) || amount <= 0) {
-      return res.status(400).json({ message: "Amount must be a positive number" });
-    }
-
-    const tripMembers = trip.members.map(m => m.toString());
-    if (!tripMembers.includes(req.user.id)) {
-      return res.status(403).json({ message: "You are not a member of this trip" });
-    }
-
-    // Consolidate duplicate payers by User ID
-    if (!Array.isArray(paidBy) || paidBy.length === 0) {
-      return res.status(400).json({ message: "At least one payer is required" });
-    }
-
-    const payerMap = new Map();
-    for (const p of paidBy) {
-      const uId = String(p.user?._id || p.user || '').trim();
-      const amt = Number(p.amount) || 0;
-      if (uId && amt > 0) {
-        payerMap.set(uId, (payerMap.get(uId) || 0) + amt);
-      }
-    }
-
-    const cleanPaidBy = Array.from(payerMap.entries()).map(([user, amount]) => ({ user, amount }));
-
-    if (cleanPaidBy.length === 0) {
-      return res.status(400).json({ message: "At least one payer with a positive amount is required" });
-    }
-
-    for (let p of cleanPaidBy) {
-      if (!tripMembers.includes(p.user.toString())) {
-        return res.status(400).json({ message: `Payer ${p.user} is not a member of the trip` });
-      }
-    }
-
-    const totalPaid = cleanPaidBy.reduce((sum, p) => sum + p.amount, 0);
-    if (Math.abs(totalPaid - amount) > 0.05) {
-      return res.status(400).json({ 
-        message: `Total paid (${totalPaid}) must equal the expense amount (${amount})` 
-      });
-    }
-
-    // Split validation
-    let cleanSplitBetween = [];
-    let cleanSplits = [];
-    splitType = splitType === 'exact' ? 'exact' : 'equal';
-
-    if (splitType === 'exact') {
-      if (!Array.isArray(splits) || splits.length === 0) {
-        return res.status(400).json({ message: "Please specify exact split amounts" });
-      }
-      
-      const splitMap = new Map();
-      for (const s of splits) {
-        const uId = String(s.user?._id || s.user || '').trim();
-        const amt = Number(s.amount) || 0;
-        if (uId && amt > 0) {
-          splitMap.set(uId, (splitMap.get(uId) || 0) + amt);
-        }
-      }
-
-      cleanSplits = Array.from(splitMap.entries()).map(([user, amount]) => ({ user, amount }));
-
-      const totalSplit = cleanSplits.reduce((sum, s) => sum + s.amount, 0);
-      if (Math.abs(totalSplit - amount) > 0.05) {
-        return res.status(400).json({
-          message: `Total split sum (₹${totalSplit}) must equal the expense amount (₹${amount})`
-        });
-      }
-      cleanSplitBetween = cleanSplits.map(s => s.user);
-    } else {
-      cleanSplitBetween = Array.from(new Set(
-        (Array.isArray(splitBetween) ? splitBetween : []).map(u => String(u?._id || u || '').trim()).filter(Boolean)
-      ));
-      if (cleanSplitBetween.length === 0) {
-        return res.status(400).json({ message: "Expense must be split among at least one member" });
-      }
-    }
-
-    const newExpense = {
-      description: description.trim(),
-      amount,
-      paidBy: cleanPaidBy,
-      splitBetween: cleanSplitBetween,
-      splits: cleanSplits,
-      splitType,
-      category: category || 'Food'
-    };
-
-    trip.expenses.push(newExpense);
-    applyExpenseDelta(trip, newExpense, 1);
-    await trip.save();
-
-    return res.status(201).json({ 
+    return res.status(201).json({
       message: "Expense added & balance updated!",
-      balanceMatrix: trip.balanceMatrix 
+      balanceMatrix: trip.balanceMatrix
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    return sendError(res, error);
   }
 };
 
-// 7. Edit Expense
+// 7. Edit Expense (reverse the old delta, apply the new one)
 exports.editExpense = async (req, res) => {
   try {
     const { tripId, expenseId } = req.params;
-    let { description, amount, paidBy, splitBetween, splits, splitType, category } = req.body;
+    const { trip } = await mutateTripWithRetry(tripId, (trip) => {
+      assertTripMember(trip, req.user.id);
+      const expenseIndex = trip.expenses.findIndex(e => e._id.equals(expenseId));
+      if (expenseIndex === -1) throw new HttpError(404, "Expense not found");
 
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
-
-    if (!trip.members.some(m => m.equals(req.user.id))) {
-      return res.status(403).json({ message: "You're not a member of this trip" });
-    }
-
-    const expenseIndex = trip.expenses.findIndex(e => e._id.equals(expenseId));
-    if (expenseIndex === -1) return res.status(404).json({ message: "Expense not found" });
-
-    amount = Number(amount);
-    if (isNaN(amount) || amount <= 0) {
-      return res.status(400).json({ message: "Amount must be a positive number" });
-    }
-
-    const tripMembers = trip.members.map(m => m.toString());
-
-    // Consolidate duplicate payers by User ID
-    const payerMap = new Map();
-    for (const p of (paidBy || [])) {
-      const uId = String(p.user?._id || p.user || '').trim();
-      const amt = Number(p.amount) || 0;
-      if (uId && amt > 0) {
-        payerMap.set(uId, (payerMap.get(uId) || 0) + amt);
-      }
-    }
-
-    const cleanPaidBy = Array.from(payerMap.entries()).map(([user, amount]) => ({ user, amount }));
-
-    if (cleanPaidBy.length === 0) {
-      return res.status(400).json({ message: "At least one payer with a positive amount is required" });
-    }
-
-    for (let p of cleanPaidBy) {
-      if (!tripMembers.includes(p.user.toString())) {
-        return res.status(400).json({ message: `Payer ${p.user} is not part of the trip` });
-      }
-    }
-
-    const totalPaid = cleanPaidBy.reduce((sum, p) => sum + p.amount, 0);
-    if (Math.abs(totalPaid - amount) > 0.05) {
-      return res.status(400).json({ message: "Total paid must equal expense amount" });
-    }
-
-    let cleanSplitBetween = [];
-    let cleanSplits = [];
-    splitType = splitType === 'exact' ? 'exact' : 'equal';
-
-    if (splitType === 'exact') {
-      const splitMap = new Map();
-      for (const s of (splits || [])) {
-        const uId = String(s.user?._id || s.user || '').trim();
-        const amt = Number(s.amount) || 0;
-        if (uId && amt > 0) {
-          splitMap.set(uId, (splitMap.get(uId) || 0) + amt);
-        }
-      }
-
-      cleanSplits = Array.from(splitMap.entries()).map(([user, amount]) => ({ user, amount }));
-
-      const totalSplit = cleanSplits.reduce((sum, s) => sum + s.amount, 0);
-      if (Math.abs(totalSplit - amount) > 0.05) {
-        return res.status(400).json({
-          message: `Total split sum (₹${totalSplit}) must equal the expense amount (₹${amount})`
-        });
-      }
-      cleanSplitBetween = cleanSplits.map(s => s.user);
-    } else {
-      cleanSplitBetween = Array.from(new Set(
-        (Array.isArray(splitBetween) ? splitBetween : []).map(u => String(u?._id || u || '').trim()).filter(Boolean)
-      ));
-      if (cleanSplitBetween.length === 0) {
-        return res.status(400).json({ message: "Expense must be split among at least one member" });
-      }
-    }
-
-    const oldExpense = trip.expenses[expenseIndex];
-
-    applyExpenseDelta(trip, oldExpense, -1);
-    Object.assign(trip.expenses[expenseIndex], {
-      description: description.trim(),
-      amount,
-      paidBy: cleanPaidBy,
-      splitBetween: cleanSplitBetween,
-      splits: cleanSplits,
-      splitType,
-      category: category || 'Food'
+      const updated = validateExpenseInput(req.body, trip.members.map(idString));
+      applyExpenseDelta(trip, trip.expenses[expenseIndex], -1);
+      Object.assign(trip.expenses[expenseIndex], updated);
+      applyExpenseDelta(trip, trip.expenses[expenseIndex], 1);
     });
-    applyExpenseDelta(trip, trip.expenses[expenseIndex], 1);
-
-    await trip.save();
 
     res.status(200).json({ message: "Expense updated successfully", balanceMatrix: trip.balanceMatrix });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendError(res, error);
   }
 };
 
@@ -487,25 +414,18 @@ exports.editExpense = async (req, res) => {
 exports.deleteExpense = async (req, res) => {
   try {
     const { tripId, expenseId } = req.params;
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
+    const { trip } = await mutateTripWithRetry(tripId, (trip) => {
+      assertTripMember(trip, req.user.id);
+      const index = trip.expenses.findIndex(e => e._id.equals(expenseId));
+      if (index === -1) throw new HttpError(404, "Expense not found");
 
-    if (!trip.members.some(m => m.equals(req.user.id))) {
-      return res.status(403).json({ message: "You're not a member of this trip" });
-    }
-
-    const index = trip.expenses.findIndex(e => e._id.equals(expenseId));
-    if (index === -1) return res.status(404).json({ message: "Expense not found" });
-
-    const expenseToDelete = trip.expenses[index];
-    applyExpenseDelta(trip, expenseToDelete, -1);
-
-    trip.expenses.splice(index, 1);
-    await trip.save();
+      applyExpenseDelta(trip, trip.expenses[index], -1);
+      trip.expenses.splice(index, 1);
+    });
 
     res.status(200).json({ message: "Expense deleted successfully", balanceMatrix: trip.balanceMatrix });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    sendError(res, error);
   }
 };
 
@@ -527,6 +447,33 @@ exports.getBalanceMatrix = async (req, res) => {
     return res.status(200).json({ balanceMatrix: trip.balanceMatrix });
   } catch (error) {
     return res.status(500).json({ message: error.message });
+  }
+};
+
+// Graph-based debt simplification: builds the debt graph from the expenses,
+// nets every member and settles in O(V + E) with at most V - 1 transfers.
+// ?mode=optimal runs the exact minimum (bitmask DP) for groups of up to 16.
+exports.getSimplifiedSettlements = async (req, res) => {
+  try {
+    const trip = await loadTripForMember(req.params.tripId, req.user.id, { path: 'members', select: 'username name email' });
+    const mode = req.query.mode === 'optimal' ? 'optimal' : 'greedy';
+    const plan = buildSettlementPlan(trip.members, trip.expenses, { mode });
+
+    const memberView = m => ({ _id: m._id, username: m.username, name: m.name });
+    return res.status(200).json({
+      tripId: trip._id,
+      mode,
+      settlements: plan.transfers.map(t => ({
+        from: memberView(trip.members[t.from]),
+        to: memberView(trip.members[t.to]),
+        amount: t.amountPaise / 100
+      })),
+      netBalances: trip.members.map((m, i) => ({ member: memberView(m), net: plan.netBalancesPaise[i] / 100 })),
+      transferCount: plan.transfers.length,
+      stats: plan.stats
+    });
+  } catch (error) {
+    return sendError(res, error);
   }
 };
 
@@ -625,8 +572,8 @@ exports.addMemberToTrip = async (req, res) => {
     // Lookup users
     const matchedUsers = await User.find({
       $or: [
-        { username: { $in: targets.map(u => new RegExp(`^${u}$`, 'i')) } },
-        { email: { $in: targets.map(e => new RegExp(`^${e}$`, 'i')) } }
+        { username: { $in: exactCaseInsensitive(targets) } },
+        { email: { $in: exactCaseInsensitive(targets) } }
       ]
     });
 
@@ -683,9 +630,7 @@ exports.addMemberToTrip = async (req, res) => {
 exports.getTripCategoryExpenses = async (req, res) => {
   try {
     const { tripId } = req.params;
-    const trip = await Trip.findById(tripId);
-
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
+    const trip = await loadTripForMember(tripId, req.user.id);
 
     const categories = {};
     trip.expenses.forEach(expense => {
@@ -697,7 +642,7 @@ exports.getTripCategoryExpenses = async (req, res) => {
       categories
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    return sendError(res, error);
   }
 };
 
@@ -707,8 +652,7 @@ exports.getUserCategoryExpensesInTrip = async (req, res) => {
     const { tripId } = req.params;
     const userId = req.user.id;
 
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
+    const trip = await loadTripForMember(tripId, req.user.id);
 
     const categories = {};
     let totalUserExpense = 0;
@@ -729,7 +673,7 @@ exports.getUserCategoryExpensesInTrip = async (req, res) => {
 
     return res.status(200).json({ totalUserExpense, categories });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    return sendError(res, error);
   }
 };
 
@@ -737,10 +681,7 @@ exports.getUserCategoryExpensesInTrip = async (req, res) => {
 exports.getTripMembersExpenseSummary = async (req, res) => {
   try {
     const { tripId } = req.params;
-    const trip = await Trip.findById(tripId)
-      .populate('members', 'username name email');
-
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
+    const trip = await loadTripForMember(tripId, req.user.id, { path: 'members', select: 'username name email' });
 
     const summary = trip.members.map(member => {
       let total = 0;
@@ -764,7 +705,7 @@ exports.getTripMembersExpenseSummary = async (req, res) => {
       summary
     });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    return sendError(res, error);
   }
 };
 
@@ -772,13 +713,12 @@ exports.getTripMembersExpenseSummary = async (req, res) => {
 exports.getTripTotalExpense = async (req, res) => {
   try {
     const { tripId } = req.params;
-    const trip = await Trip.findById(tripId);
-    if (!trip) return res.status(404).json({ message: "Trip not found" });
+    const trip = await loadTripForMember(tripId, req.user.id);
 
     const totalExpense = (trip.expenses || []).reduce((sum, expense) => sum + expense.amount, 0);
     return res.status(200).json({ tripTitle: trip.title, totalExpense });
   } catch (error) {
-    return res.status(500).json({ message: error.message });
+    return sendError(res, error);
   }
 };
 
@@ -793,8 +733,8 @@ exports.createTripFromAI = async (req, res) => {
       const cleanInputs = memberUsernames.map(s => String(s).trim()).filter(Boolean);
       members = await User.find({
         $or: [
-          { username: { $in: cleanInputs.map(u => new RegExp(`^${u}$`, 'i')) } },
-          { email: { $in: cleanInputs.map(e => new RegExp(`^${e}$`, 'i')) } }
+          { username: { $in: exactCaseInsensitive(cleanInputs) } },
+          { email: { $in: exactCaseInsensitive(cleanInputs) } }
         ]
       });
     }

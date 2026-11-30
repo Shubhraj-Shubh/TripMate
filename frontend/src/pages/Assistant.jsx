@@ -305,7 +305,10 @@ export default function Assistant() {
   };
 
   // 6. Confirm / Execute Interactive Action Proposal
-  const handleConfirmAction = async (actionType, actionPayload, confirmed = true) => {
+  // The server executes the proposal it stored under proposal_id, so the
+  // browser cannot change what gets written, and a second click is rejected.
+  const handleConfirmAction = async (proposal, confirmed = true) => {
+    if (!proposal || confirmingAction) return;
     try {
       setConfirmingAction(true);
       const token = await getToken();
@@ -317,8 +320,7 @@ export default function Assistant() {
         },
         body: JSON.stringify({
           thread_id: activeThreadId,
-          action_type: actionType,
-          action_payload: actionPayload,
+          proposal_id: proposal.proposal_id,
           confirmed
         })
       });
@@ -329,7 +331,8 @@ export default function Assistant() {
       setMessages(prev => {
         const updated = [...prev];
         for (let i = updated.length - 1; i >= 0; i--) {
-          if (updated[i].action_proposal) {
+          const p = updated[i].action_proposal;
+          if (p && (!proposal.proposal_id || p.proposal_id === proposal.proposal_id)) {
             updated[i] = { ...updated[i], action_resolved: true };
             break;
           }
@@ -348,7 +351,7 @@ export default function Assistant() {
           }
         ]);
       } else {
-        let rawErr = data.error || data.message || "Could not complete action.";
+        let rawErr = data.error || data.detail || data.message || "Could not complete action.";
         let cleanError = rawErr;
         try {
           if (typeof rawErr === 'string' && (rawErr.includes('{') || rawErr.includes('}'))) {
@@ -784,7 +787,7 @@ export default function Assistant() {
                                 className="btn btn-secondary"
                                 disabled={confirmingAction}
                                 style={{ padding: '7px 16px', fontSize: '0.85rem', color: '#fca5a5', borderColor: '#7f1d1d' }}
-                                onClick={() => handleConfirmAction(msg.action_proposal.action_type, msg.action_proposal.payload, false)}
+                                onClick={() => handleConfirmAction(msg.action_proposal, false)}
                               >
                                 <X size={14} /> {confirmingAction ? 'Processing...' : 'No, Cancel / Modify'}
                               </button>
@@ -792,7 +795,7 @@ export default function Assistant() {
                                 className="btn btn-primary"
                                 disabled={confirmingAction}
                                 style={{ padding: '7px 18px', fontSize: '0.85rem', fontWeight: 600 }}
-                                onClick={() => handleConfirmAction(msg.action_proposal.action_type, msg.action_proposal.payload, true)}
+                                onClick={() => handleConfirmAction(msg.action_proposal, true)}
                               >
                                 <Check size={14} /> {confirmingAction ? 'Executing...' : 'Yes, Confirm & Execute'}
                               </button>
@@ -876,7 +879,7 @@ export default function Assistant() {
                 className="btn btn-secondary"
                 disabled={confirmingAction}
                 style={{ padding: '6px 14px', fontSize: '0.82rem', color: '#fca5a5', borderColor: '#7f1d1d' }}
-                onClick={() => handleConfirmAction(lastMessage.action_proposal.action_type, lastMessage.action_proposal.payload, false)}
+                onClick={() => handleConfirmAction(lastMessage.action_proposal, false)}
               >
                 <X size={13} /> {confirmingAction ? 'Cancelling...' : 'No / Cancel'}
               </button>
@@ -884,7 +887,7 @@ export default function Assistant() {
                 className="btn btn-primary"
                 disabled={confirmingAction}
                 style={{ padding: '6px 16px', fontSize: '0.82rem', fontWeight: 600 }}
-                onClick={() => handleConfirmAction(lastMessage.action_proposal.action_type, lastMessage.action_proposal.payload, true)}
+                onClick={() => handleConfirmAction(lastMessage.action_proposal, true)}
               >
                 <Check size={13} /> {confirmingAction ? 'Executing...' : 'Yes, Confirm'}
               </button>

@@ -1,6 +1,7 @@
 // controllers/friendController.js
 const User = require('../models/User'); 
 const FriendRequest = require('../models/FriendRequest');
+const { exactCaseInsensitive } = require('./helpers');
 
 // Send Friend Request (Supports Username or Email lookup)
 exports.sendRequest = async (req, res) => {
@@ -15,8 +16,8 @@ exports.sendRequest = async (req, res) => {
     // 1. Find receiver by username OR email (case-insensitive)
     const receiver = await User.findOne({
       $or: [
-        { username: new RegExp(`^${target}$`, 'i') },
-        { email: new RegExp(`^${target}$`, 'i') }
+        { username: exactCaseInsensitive([target])[0] },
+        { email: exactCaseInsensitive([target])[0] }
       ]
     });
 

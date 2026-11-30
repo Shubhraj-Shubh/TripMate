@@ -20,10 +20,9 @@ class ChatRequest(BaseModel):
     context_type: Optional[str] = "global"
 
 class ConfirmActionRequest(BaseModel):
-    thread_id: str
-    action_type: str
-    action_payload: Dict[str, Any]
+    proposal_id: Optional[str] = None   # id returned with the action_proposal card
     confirmed: bool = True
+    thread_id: Optional[str] = None     # kept for older clients; the stored proposal decides
 
 class CreateThreadRequest(BaseModel):
     title: Optional[str] = "New Conversation"

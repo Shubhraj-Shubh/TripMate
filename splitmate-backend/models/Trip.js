@@ -36,7 +36,12 @@ const tripSchema = new mongoose.Schema(
       default: []
     }
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    // save() fails with VersionError if the trip changed since it was read,
+    // so concurrent expense edits retry instead of overwriting each other.
+    optimisticConcurrency: true
+  }
 );
 
 module.exports = mongoose.model('Trip', tripSchema);

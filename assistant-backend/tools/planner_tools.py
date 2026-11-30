@@ -3,25 +3,22 @@ import requests
 from typing import Any, Dict, List, Optional
 from fastmcp import FastMCP
 from config import PLANNER_API_BASE
+from tools.identity import auth_headers
 
 planner_mcp = FastMCP("TripMate-Planner-Server")
 
-def _get_headers(token: str) -> dict:
-    clean_token = token.replace("Bearer ", "").strip()
-    return {
-        "Authorization": f"Bearer {clean_token}",
-        "Content-Type": "application/json"
-    }
+def _get_headers() -> dict:
+    return auth_headers()
 
 # ---------------------------------------------------------------------------
 # READ OPERATIONS ONLY (Itineraries are Read-Only in Chatbot)
 # ---------------------------------------------------------------------------
 
-@planner_mcp.tool()
-def list_saved_itineraries(token: str) -> List[Dict[str, Any]]:
+@planner_mcp.tool(annotations={"readOnlyHint": True})
+def list_saved_itineraries() -> List[Dict[str, Any]]:
     """Fetch all saved AI travel itineraries created with the Trip Planner, including their version count and destinations."""
     try:
-        res = requests.get(f"{PLANNER_API_BASE}/travel/saved", headers=_get_headers(token), timeout=10)
+        res = requests.get(f"{PLANNER_API_BASE}/travel/saved", headers=_get_headers(), timeout=10)
         if res.status_code == 200:
             plans = res.json()
             summary = []
@@ -43,11 +40,11 @@ def list_saved_itineraries(token: str) -> List[Dict[str, Any]]:
     except Exception as e:
         return [{"error": str(e)}]
 
-@planner_mcp.tool()
-def get_itinerary_version_details(plan_id: str, version: Optional[int] = None, token: str = "") -> Dict[str, Any]:
+@planner_mcp.tool(annotations={"readOnlyHint": True})
+def get_itinerary_version_details(plan_id: str, version: Optional[int] = None) -> Dict[str, Any]:
     """Fetch the detailed Markdown itinerary for a specific trip plan and version."""
     try:
-        res = requests.get(f"{PLANNER_API_BASE}/travel/saved", headers=_get_headers(token), timeout=10)
+        res = requests.get(f"{PLANNER_API_BASE}/travel/saved", headers=_get_headers(), timeout=10)
         if res.status_code != 200:
             return {"error": "Could not fetch itineraries from planner backend."}
         plans = res.json()

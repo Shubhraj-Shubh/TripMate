@@ -205,3 +205,78 @@ def get_thread_messages(thread_id: str, user_id: str = None) -> list:
     except Exception as e:
         print("Error fetching messages:", e)
         return []
+
+# ---------------------------------------------------------------------------
+# HITL ACTION PROPOSALS
+# A proposal is stored server-side when the agent creates it. Confirming it
+# executes the stored payload (the browser only sends the proposal_id), and the
+# PENDING -> EXECUTING switch is a single atomic update, so a double click or a
+# replayed request can never run the same write twice.
+# ---------------------------------------------------------------------------
+
+PROPOSAL_TTL = datetime.timedelta(minutes=30)
+_memory_proposals = {}  # fallback store when MongoDB is not configured
+
+if db is not None:
+    try:
+        db["assistant_proposals"].create_index("proposal_id", unique=True)
+        db["assistant_proposals"].create_index("expiresAt", expireAfterSeconds=7 * 24 * 3600)
+    except Exception:
+        pass
+
+
+def create_proposal(thread_id: str, user_id: str, proposal: dict) -> str:
+    proposal_id = str(uuid.uuid4())
+    now = datetime.datetime.utcnow()
+    doc = {
+        "proposal_id": proposal_id,
+        "thread_id": thread_id,
+        "user_id": user_id,
+        "action_type": proposal.get("action_type"),
+        "payload": proposal.get("payload", {}),
+        "summary": proposal.get("summary", ""),
+        "status": "PENDING",
+        "createdAt": now,
+        "expiresAt": now + PROPOSAL_TTL,
+    }
+    if db is None:
+        _memory_proposals[proposal_id] = doc
+    else:
+        db["assistant_proposals"].insert_one(doc)
+    return proposal_id
+
+
+def claim_proposal(proposal_id: str, user_id: str, new_status: str = "EXECUTING"):
+    """Atomically moves a live PENDING proposal owned by user_id to new_status.
+    Returns the proposal, or None if it is unknown, someone else's, expired or already used."""
+    now = datetime.datetime.utcnow()
+    if db is None:
+        doc = _memory_proposals.get(proposal_id)
+        if not doc or doc["user_id"] != user_id or doc["status"] != "PENDING" or doc["expiresAt"] < now:
+            return None
+        doc["status"] = new_status
+        return dict(doc)
+
+    from pymongo import ReturnDocument
+    return db["assistant_proposals"].find_one_and_update(
+        {"proposal_id": proposal_id, "user_id": user_id, "status": "PENDING", "expiresAt": {"$gt": now}},
+        {"$set": {"status": new_status, "updatedAt": now}},
+        return_document=ReturnDocument.AFTER,
+    )
+
+
+def finish_proposal(proposal_id: str, status: str, error: str = None):
+    """Records the final status on the proposal and on the chat message that shows it."""
+    if db is None:
+        if proposal_id in _memory_proposals:
+            _memory_proposals[proposal_id]["status"] = status
+        return
+    now = datetime.datetime.utcnow()
+    db["assistant_proposals"].update_one(
+        {"proposal_id": proposal_id},
+        {"$set": {"status": status, "error": error, "updatedAt": now}},
+    )
+    db["assistant_messages"].update_many(
+        {"action_proposal.proposal_id": proposal_id},
+        {"$set": {"action_proposal.status": status}},
+    )

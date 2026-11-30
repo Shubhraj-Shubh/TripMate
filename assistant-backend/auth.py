@@ -1,5 +1,5 @@
 # assistant-backend/auth.py
-import jwt
+# Identity is verified in clerk_auth.py; this module only loads the profile.
 from typing import Optional, Dict, Any
 from bson import ObjectId
 from pymongo import MongoClient
@@ -15,34 +15,12 @@ if MONGO_URI:
     except Exception:
         pass
 
-def extract_user_id_from_token(authorization_header: Optional[str]) -> str:
+def get_authenticated_user_profile(user_id: str) -> Dict[str, Any]:
     """
-    Extracts the authenticated Clerk User ID (sub claim) from the Bearer token.
+    Looks up the verified user's name, username, email and Mongo id.
+    `user_id` must come from clerk_auth.verify_token (the signed `sub` claim).
     """
-    if not authorization_header:
-        return "anonymous_user"
-    
-    clean_token = authorization_header.replace("Bearer ", "").strip()
-    if not clean_token or clean_token.lower() in ["null", "undefined"]:
-        return "anonymous_user"
 
-    try:
-        unverified = jwt.decode(clean_token, options={"verify_signature": False})
-        user_id = unverified.get("sub") or unverified.get("id") or unverified.get("userId")
-        if user_id:
-            return str(user_id)
-    except Exception as e:
-        if len(clean_token) > 5 and not "." in clean_token:
-            return clean_token
-    
-    return "authenticated_user"
-
-def get_authenticated_user_profile(authorization_header: Optional[str]) -> Dict[str, Any]:
-    """
-    Retrieves the actual authenticated user's name, username, email, and DB ObjectId from MongoDB.
-    """
-    user_id = extract_user_id_from_token(authorization_header)
-    
     default_profile = {
         "user_id": user_id,
         "name": "Authenticated User",
@@ -50,7 +28,7 @@ def get_authenticated_user_profile(authorization_header: Optional[str]) -> Dict[
         "email": ""
     }
 
-    if _auth_db is None or user_id in ["anonymous_user", "authenticated_user"]:
+    if _auth_db is None or not user_id:
         return default_profile
 
     try:

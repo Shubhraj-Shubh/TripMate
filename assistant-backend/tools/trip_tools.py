@@ -3,15 +3,12 @@ import requests
 from typing import Any, Dict, List, Optional, Union
 from fastmcp import FastMCP
 from config import NODE_API_BASE
+from tools.identity import auth_headers
 
 trip_mcp = FastMCP("TripMate-Trip-Server")
 
-def _get_headers(token: str) -> dict:
-    clean_token = token.replace("Bearer ", "").strip()
-    return {
-        "Authorization": f"Bearer {clean_token}",
-        "Content-Type": "application/json"
-    }
+def _get_headers() -> dict:
+    return auth_headers()
 
 def _extract_error_message(res: requests.Response) -> str:
     try:
@@ -54,33 +51,33 @@ def resolve_member_strict(identifier: str, members: List[Dict[str, Any]]) -> Opt
 # READ OPERATIONS (Direct Execution)
 # ---------------------------------------------------------------------------
 
-@trip_mcp.tool()
-def get_user_trips(token: str) -> List[Dict[str, Any]]:
+@trip_mcp.tool(annotations={"readOnlyHint": True})
+def get_user_trips() -> List[Dict[str, Any]]:
     """Fetch all trips belonging to the authenticated user."""
     try:
-        res = requests.get(f"{NODE_API_BASE}/trips/my-trips", headers=_get_headers(token), timeout=10)
+        res = requests.get(f"{NODE_API_BASE}/trips/my-trips", headers=_get_headers(), timeout=10)
         if res.status_code == 200:
             return res.json()
         return [{"error": f"Failed with status {res.status_code}: {res.text}"}]
     except Exception as e:
         return [{"error": str(e)}]
 
-@trip_mcp.tool()
-def get_trip_details(trip_id: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": True})
+def get_trip_details(trip_id: str) -> Dict[str, Any]:
     """Fetch full trip info, members, expenses, attached plan, and balance matrix."""
     try:
-        res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(token), timeout=10)
+        res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(), timeout=10)
         if res.status_code == 200:
             return res.json()
         return {"error": f"Failed with status {res.status_code}: {res.text}"}
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
-def get_trip_balances(trip_id: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": True})
+def get_trip_balances(trip_id: str) -> Dict[str, Any]:
     """Calculate who owes whom in a trip and return both the full Balance Matrix table and simplified settlements."""
     try:
-        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(token), timeout=10)
+        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(), timeout=10)
         if trip_res.status_code != 200:
             return {"error": "Trip not found."}
         trip = trip_res.json()
@@ -112,30 +109,47 @@ def get_trip_balances(trip_id: str, token: str) -> Dict[str, Any]:
         table_md += "\n".join(matrix_table_rows)
 
         # 2. Simplified Settlements
+        settlements_res = requests.get(
+            f"{NODE_API_BASE}/trips/{trip_id}/settlements",
+            headers=_get_headers(),
+            timeout=10
+        )
         settlements = []
-        for i in range(n):
-            for j in range(i + 1, n):
-                val = matrix[i][j] if i < len(matrix) and j < len(matrix[i]) else 0
-                debtor = members[i].get("name") or members[i].get("username")
-                creditor = members[j].get("name") or members[j].get("username")
-                if val > 0.01:
-                    settlements.append(f"**{debtor}** owes **{creditor}** ₹{round(val):,}")
-                elif val < -0.01:
-                    settlements.append(f"**{creditor}** owes **{debtor}** ₹{round(abs(val)):,}")
+        stats = {}
+        if settlements_res.status_code == 200:
+            settlement_data = settlements_res.json()
+            stats = settlement_data.get("stats", {})
+            for settlement in settlement_data.get("settlements", []):
+                from_member = settlement.get("from", {})
+                to_member = settlement.get("to", {})
+                from_name = from_member.get("name") or from_member.get("username")
+                to_name = to_member.get("name") or to_member.get("username")
+                amount = settlement.get("amount", 0)
+                settlements.append(f"**{from_name}** pays **{to_name}** ₹{amount:,.2f}")
+        else:
+            return {"error": f"Could not compute settlements: {_extract_error_message(settlements_res)}"}
+
+        summary = ""
+        if stats.get("pairwiseDebts"):
+            summary = (
+                f"{stats['pairwiseDebts']} pairwise debts simplified to "
+                f"{stats['simplifiedTransfers']} transfers ({stats['reductionPercent']}% fewer)."
+            )
 
         return {
             "trip_title": trip.get("title"),
             "matrix_table": table_md,
-            "settlements": settlements if settlements else ["All trip expenses are completely settled! (₹0)"]
+            "settlements": settlements if settlements else ["All trip expenses are completely settled! (₹0)"],
+            "simplification_summary": summary
         }
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
-def get_trip_category_summary(trip_id: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": True})
+def get_trip_category_summary(trip_id: str) -> Dict[str, Any]:
     """Get spending totals grouped by category (Food, Travel, Stay, Tickets, Adventure, Shopping, Other) for charts."""
     try:
-        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(token), timeout=10)
+        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(), timeout=10)
         if trip_res.status_code != 200:
             return {"error": "Trip not found."}
         trip = trip_res.json()
@@ -158,11 +172,11 @@ def get_trip_category_summary(trip_id: str, token: str) -> Dict[str, Any]:
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
-def get_trip_member_summary(trip_id: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": True})
+def get_trip_member_summary(trip_id: str) -> Dict[str, Any]:
     """Get spending contribution for each member in a trip for bar charts."""
     try:
-        res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}/membersExpenseSummary", headers=_get_headers(token), timeout=10)
+        res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}/membersExpenseSummary", headers=_get_headers(), timeout=10)
         if res.status_code == 200:
             data = res.json()
             chart_data = [{"name": m.get("memberName"), "amount": round(m.get("totalExpenseByThatMember", 0))} for m in data.get("summary", [])]
@@ -178,15 +192,15 @@ def get_trip_member_summary(trip_id: str, token: str) -> Dict[str, Any]:
 # WRITE OPERATIONS (Triggered after HITL Confirmation)
 # ---------------------------------------------------------------------------
 
-@trip_mcp.tool()
-def add_trip_member(trip_id: str, identifier: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
+def add_trip_member(trip_id: str, identifier: str) -> Dict[str, Any]:
     """Add a new member to a trip by username or email."""
     try:
         clean_id = identifier.replace("@", "").strip()
         res = requests.post(
             f"{NODE_API_BASE}/trips/{trip_id}/members",
             json={"members": [clean_id]},
-            headers=_get_headers(token),
+            headers=_get_headers(),
             timeout=10
         )
         if res.status_code == 200:
@@ -195,7 +209,7 @@ def add_trip_member(trip_id: str, identifier: str, token: str) -> Dict[str, Any]
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
+@trip_mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
 def add_trip_expense(
     trip_id: str,
     description: str,
@@ -204,12 +218,11 @@ def add_trip_expense(
     split_between: List[str],
     category: str = "Food",
     split_type: str = "equal",
-    custom_splits: Optional[Dict[str, float]] = None,
-    token: str = ""
+    custom_splits: Optional[Dict[str, float]] = None
 ) -> Dict[str, Any]:
     """Add a new expense to a trip with strict member validation, duplicate consolidation, and exact split persistence."""
     try:
-        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(token), timeout=10)
+        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(), timeout=10)
         if trip_res.status_code != 200:
             return {"error": "Could not retrieve trip to resolve members."}
         trip = trip_res.json()
@@ -303,7 +316,7 @@ def add_trip_expense(
         res = requests.post(
             f"{NODE_API_BASE}/trips/{trip_id}/expenses",
             json=payload,
-            headers=_get_headers(token),
+            headers=_get_headers(),
             timeout=10
         )
         if res.status_code in [200, 201]:
@@ -317,7 +330,7 @@ def add_trip_expense(
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
+@trip_mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
 def edit_trip_expense(
     trip_id: str,
     expense_id: str,
@@ -327,12 +340,11 @@ def edit_trip_expense(
     split_between: List[str],
     category: str = "Food",
     split_type: str = "equal",
-    custom_splits: Optional[Dict[str, float]] = None,
-    token: str = ""
+    custom_splits: Optional[Dict[str, float]] = None
 ) -> Dict[str, Any]:
     """Edit an existing expense in a trip."""
     try:
-        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(token), timeout=10)
+        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(), timeout=10)
         if trip_res.status_code != 200:
             return {"error": "Could not retrieve trip."}
         trip = trip_res.json()
@@ -392,7 +404,7 @@ def edit_trip_expense(
         res = requests.put(
             f"{NODE_API_BASE}/trips/{trip_id}/expenses/{expense_id}",
             json=payload,
-            headers=_get_headers(token),
+            headers=_get_headers(),
             timeout=10
         )
         if res.status_code == 200:
@@ -401,13 +413,13 @@ def edit_trip_expense(
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
-def delete_trip_expense(trip_id: str, expense_id: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
+def delete_trip_expense(trip_id: str, expense_id: str) -> Dict[str, Any]:
     """Delete a specific expense from a trip and adjust the balance matrix."""
     try:
         res = requests.delete(
             f"{NODE_API_BASE}/trips/{trip_id}/expenses/{expense_id}",
-            headers=_get_headers(token),
+            headers=_get_headers(),
             timeout=10
         )
         if res.status_code == 200:
@@ -416,11 +428,11 @@ def delete_trip_expense(trip_id: str, expense_id: str, token: str) -> Dict[str, 
     except Exception as e:
         return {"error": str(e)}
 
-@trip_mcp.tool()
-def undo_last_expense(trip_id: str, token: str) -> Dict[str, Any]:
+@trip_mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": True})
+def undo_last_expense(trip_id: str) -> Dict[str, Any]:
     """Undo/remove the most recently added expense from a trip."""
     try:
-        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(token), timeout=10)
+        trip_res = requests.get(f"{NODE_API_BASE}/trips/{trip_id}", headers=_get_headers(), timeout=10)
         if trip_res.status_code != 200:
             return {"error": "Trip not found."}
         trip = trip_res.json()
@@ -435,7 +447,7 @@ def undo_last_expense(trip_id: str, token: str) -> Dict[str, Any]:
 
         del_res = requests.delete(
             f"{NODE_API_BASE}/trips/{trip_id}/expenses/{exp_id}",
-            headers=_get_headers(token),
+            headers=_get_headers(),
             timeout=10
         )
         if del_res.status_code == 200:

@@ -6,6 +6,7 @@ from langgraph.graph.message import add_messages
 
 class TripConstraints(TypedDict, total=False):
     destination: str
+    origin: str
     duration: str
     group_size: str
     budget: str
@@ -32,3 +33,5 @@ class AgentState(TypedDict, total=False):
     feedback: str
     final_response: str
     error: Optional[str]
+    owner_id: str          # Clerk user id that started this plan
+    revision_count: int

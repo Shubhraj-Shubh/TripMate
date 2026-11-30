@@ -8,9 +8,8 @@ from langchain_core.tools import tool
 from core.llm import get_llm
 from core.prompts import SYSTEM_PROMPT
 from config import PRIMARY_MODEL, FALLBACK_MODELS
-import tools.trip_tools as trip_tools
-import tools.friend_tools as friend_tools
-import tools.planner_tools as planner_tools
+from tools.trip_tools import resolve_member_strict
+from tools.mcp_client import MCPToolSession
 import auth
 import db
 
@@ -30,8 +29,12 @@ def run_assistant_agent(
     action_proposal = None
     is_trip_mode = (context_type == "trip" and bool(trip_id))
 
-    # Dynamically Resolve Authenticated User Profile from Bearer Token
-    user_profile = auth.get_authenticated_user_profile(token)
+    # All tool calls of this request go through one MCP session bound to the
+    # verified user's token (see tools/mcp_client.py).
+    mcp = MCPToolSession(token)
+
+    # Resolve the verified user's profile (user_id is the Clerk `sub`)
+    user_profile = auth.get_authenticated_user_profile(user_id)
     user_display_name = user_profile.get("name") or "User"
     user_username = user_profile.get("username") or "user"
     user_email = user_profile.get("email") or ""
@@ -50,7 +53,7 @@ def run_assistant_agent(
     @tool
     def tool_get_user_trips() -> str:
         """Fetch all trips belonging to the authenticated user."""
-        res = trip_tools.get_user_trips(token=token)
+        res = mcp.call("trip", "get_user_trips")
         return json.dumps(res)
 
     @tool
@@ -59,7 +62,7 @@ def run_assistant_agent(
         tid = target_trip_id or trip_id
         if not tid:
             return "Error: No trip selected. Please specify which trip you are asking about."
-        res = trip_tools.get_trip_details(trip_id=tid, token=token)
+        res = mcp.call("trip", "get_trip_details", trip_id=tid)
         return json.dumps(res)
 
     @tool
@@ -68,7 +71,7 @@ def run_assistant_agent(
         tid = target_trip_id or trip_id
         if not tid:
             return "Error: No trip selected."
-        res = trip_tools.get_trip_balances(trip_id=tid, token=token)
+        res = mcp.call("trip", "get_trip_balances", trip_id=tid)
         return json.dumps(res)
 
     @tool
@@ -77,7 +80,7 @@ def run_assistant_agent(
         tid = target_trip_id or trip_id
         if not tid:
             return "Error: No trip selected."
-        res = trip_tools.get_trip_category_summary(trip_id=tid, token=token)
+        res = mcp.call("trip", "get_trip_category_summary", trip_id=tid)
         return json.dumps(res)
 
     @tool
@@ -86,31 +89,31 @@ def run_assistant_agent(
         tid = target_trip_id or trip_id
         if not tid:
             return "Error: No trip selected."
-        res = trip_tools.get_trip_member_summary(trip_id=tid, token=token)
+        res = mcp.call("trip", "get_trip_member_summary", trip_id=tid)
         return json.dumps(res)
 
     @tool
     def tool_get_friends_balances() -> str:
         """Fetch all connected friends and their net balances (You owe / You get / Settled)."""
-        res = friend_tools.get_friends_balances(token=token)
+        res = mcp.call("friend", "get_friends_balances")
         return json.dumps(res)
 
     @tool
     def tool_get_friend_requests() -> str:
         """Fetch all incoming and outgoing friend requests."""
-        res = friend_tools.get_friend_requests(token=token)
+        res = mcp.call("friend", "get_friend_requests")
         return json.dumps(res)
 
     @tool
     def tool_list_saved_itineraries() -> str:
         """List all saved AI travel itineraries and their available version numbers."""
-        res = planner_tools.list_saved_itineraries(token=token)
+        res = mcp.call("planner", "list_saved_itineraries")
         return json.dumps(res)
 
     @tool
     def tool_get_itinerary_version_details(plan_id_or_destination: str, version: Optional[int] = None) -> str:
         """Fetch the Markdown itinerary text for a specific trip plan and version."""
-        res = planner_tools.get_itinerary_version_details(plan_id=plan_id_or_destination, version=version, token=token)
+        res = mcp.call("planner", "get_itinerary_version_details", plan_id=plan_id_or_destination, version=version)
         return json.dumps(res)
 
     # -----------------------------------------------------------------------
@@ -134,7 +137,7 @@ def run_assistant_agent(
             return "Error: Please specify which trip to add this expense to."
 
         # Fetch Trip Members
-        trip_info = trip_tools.get_trip_details(tid, token)
+        trip_info = mcp.call("trip", "get_trip_details", trip_id=tid)
         if "error" in trip_info:
             return f"Error retrieving trip: {trip_info['error']}"
         members = trip_info.get("members", [])
@@ -153,14 +156,14 @@ def run_assistant_agent(
             for p in paid_by:
                 name = normalize_name(p.get("name") or p.get("user") or "")
                 amt = float(p.get("amount", 0))
-                m_obj = trip_tools.resolve_member_strict(name, members)
+                m_obj = resolve_member_strict(name, members)
                 if not m_obj:
                     return f"MEMBER_NOT_FOUND: '{name}' is not a registered member of this trip. Valid trip members are: {', '.join(member_names)}. DO NOT create proposal."
                 raw_payers.append({"obj": m_obj, "amount": amt})
         elif isinstance(paid_by, dict):
             for raw_n, amt in paid_by.items():
                 name = normalize_name(raw_n)
-                m_obj = trip_tools.resolve_member_strict(name, members)
+                m_obj = resolve_member_strict(name, members)
                 if not m_obj:
                     return f"MEMBER_NOT_FOUND: '{name}' is not a registered member of this trip. Valid trip members are: {', '.join(member_names)}. DO NOT create proposal."
                 raw_payers.append({"obj": m_obj, "amount": float(amt)})
@@ -171,19 +174,19 @@ def run_assistant_agent(
                     if ":" in pt:
                         n_pt, a_pt = pt.split(":")
                         name = normalize_name(n_pt)
-                        m_obj = trip_tools.resolve_member_strict(name, members)
+                        m_obj = resolve_member_strict(name, members)
                         if not m_obj:
                             return f"MEMBER_NOT_FOUND: '{n_pt.strip()}' is not a registered member of this trip. Valid trip members are: {', '.join(member_names)}. DO NOT create proposal."
                         raw_payers.append({"obj": m_obj, "amount": float(a_pt.strip())})
                     else:
                         name = normalize_name(pt)
-                        m_obj = trip_tools.resolve_member_strict(name, members)
+                        m_obj = resolve_member_strict(name, members)
                         if not m_obj:
                             return f"MEMBER_NOT_FOUND: '{pt.strip()}' is not a registered member of this trip. Valid trip members are: {', '.join(member_names)}. DO NOT create proposal."
                         raw_payers.append({"obj": m_obj, "amount": float(amount)})
             else:
                 name = normalize_name(str_paid)
-                m_obj = trip_tools.resolve_member_strict(name, members)
+                m_obj = resolve_member_strict(name, members)
                 if not m_obj:
                     return f"MEMBER_NOT_FOUND: '{str_paid}' is not a registered member of this trip. Valid trip members are: {', '.join(member_names)}. DO NOT create proposal."
                 raw_payers.append({"obj": m_obj, "amount": float(amount)})
@@ -220,7 +223,7 @@ def run_assistant_agent(
 
             for s_name, s_amt in custom_splits.items():
                 norm_s = normalize_name(s_name)
-                m_obj = trip_tools.resolve_member_strict(norm_s, members)
+                m_obj = resolve_member_strict(norm_s, members)
                 if not m_obj:
                     return f"MEMBER_NOT_FOUND: Split participant '{s_name}' is not in this trip. Valid trip members: {', '.join(member_names)}. DO NOT create proposal."
                 m_name = m_obj.get("name") or m_obj.get("username")
@@ -250,7 +253,7 @@ def run_assistant_agent(
                     split_display = member_names
                     break
                 norm_s = normalize_name(s_name)
-                m_obj = trip_tools.resolve_member_strict(norm_s, members)
+                m_obj = resolve_member_strict(norm_s, members)
                 if not m_obj:
                     return f"MEMBER_NOT_FOUND: Split participant '{s_name}' is not in this trip. Valid trip members: {', '.join(member_names)}. DO NOT create proposal."
                 m_name = m_obj.get("name") or m_obj.get("username")
@@ -303,7 +306,7 @@ def run_assistant_agent(
         if not tid:
             return "Error: No trip selected."
 
-        trip_info = trip_tools.get_trip_details(tid, token)
+        trip_info = mcp.call("trip", "get_trip_details", trip_id=tid)
         if "error" in trip_info:
             return f"Error retrieving trip: {trip_info['error']}"
         
@@ -367,7 +370,9 @@ def run_assistant_agent(
         if not tid:
             return "Error: No trip selected."
 
-        trip_info = trip_tools.get_trip_details(tid, token)
+        trip_info = mcp.call("trip", "get_trip_details", trip_id=tid)
+        if not isinstance(trip_info, dict) or "error" in trip_info:
+            return f"Error retrieving trip: {trip_info.get('error') if isinstance(trip_info, dict) else trip_info}"
         expenses = trip_info.get("expenses", [])
         if not expenses:
             return "No expenses found in this trip to edit."
@@ -640,6 +645,11 @@ def run_assistant_agent(
         except Exception:
             pass
 
+    # HITL gate: store the proposal server-side. The UI confirms it by id only,
+    # so what gets executed is exactly what the validated tool proposed.
+    if action_proposal:
+        action_proposal["proposal_id"] = db.create_proposal(thread_id, user_id, action_proposal)
+
     # Save to Persistent MongoDB Message History
     db.save_message(thread_id, user_id, "user", user_message)
     db.save_message(thread_id, user_id, "ai", final_reply, chart_data=chart_data, action_proposal=action_proposal)
@@ -652,70 +662,30 @@ def run_assistant_agent(
         "action_proposal": action_proposal
     }
 
-def execute_confirmed_action(
-    action_type: str,
-    action_payload: Dict[str, Any],
-    user_id: str,
-    token: str
-) -> Dict[str, Any]:
-    """
-    Directly executes an interactive action tool once confirmed by user.
-    """
-    try:
-        if action_type == "ADD_EXPENSE":
-            res = trip_tools.add_trip_expense(
-                trip_id=action_payload.get("trip_id"),
-                description=action_payload.get("description"),
-                amount=action_payload.get("amount"),
-                paid_by=action_payload.get("paid_by"),
-                split_between=action_payload.get("split_between", []),
-                category=action_payload.get("category", "Food"),
-                split_type=action_payload.get("split_type", "equal"),
-                custom_splits=action_payload.get("custom_splits"),
-                token=token
-            )
-            return res
-        elif action_type == "EDIT_EXPENSE":
-            res = trip_tools.edit_trip_expense(
-                trip_id=action_payload.get("trip_id"),
-                expense_id=action_payload.get("expense_id"),
-                description=action_payload.get("description"),
-                amount=action_payload.get("amount"),
-                paid_by=action_payload.get("paid_by"),
-                split_between=action_payload.get("split_between", []),
-                category=action_payload.get("category", "Food"),
-                split_type=action_payload.get("split_type", "equal"),
-                custom_splits=action_payload.get("custom_splits"),
-                token=token
-            )
-            return res
-        elif action_type == "DELETE_EXPENSE":
-            res = trip_tools.delete_trip_expense(
-                trip_id=action_payload.get("trip_id"),
-                expense_id=action_payload.get("expense_id"),
-                token=token
-            )
-            return res
-        elif action_type == "ADD_MEMBER":
-            res = trip_tools.add_trip_member(
-                trip_id=action_payload.get("trip_id"),
-                identifier=action_payload.get("identifier"),
-                token=token
-            )
-            return res
-        elif action_type == "SEND_FRIEND_REQUEST":
-            res = friend_tools.send_friend_request(
-                identifier=action_payload.get("identifier"),
-                token=token
-            )
-            return res
-        elif action_type == "RESPOND_FRIEND_REQUEST":
-            res = friend_tools.respond_friend_request(
-                request_id=action_payload.get("request_id"),
-                action=action_payload.get("action", "accepted"),
-                token=token
-            )
-            return res
+# Which MCP tool runs for each confirmed action type, and which payload keys it takes.
+CONFIRMED_ACTIONS = {
+    "ADD_EXPENSE": ("trip", "add_trip_expense",
+                    ["trip_id", "description", "amount", "paid_by", "split_between", "category", "split_type", "custom_splits"]),
+    "EDIT_EXPENSE": ("trip", "edit_trip_expense",
+                     ["trip_id", "expense_id", "description", "amount", "paid_by", "split_between", "category", "split_type", "custom_splits"]),
+    "DELETE_EXPENSE": ("trip", "delete_trip_expense", ["trip_id", "expense_id"]),
+    "ADD_MEMBER": ("trip", "add_trip_member", ["trip_id", "identifier"]),
+    "SEND_FRIEND_REQUEST": ("friend", "send_friend_request", ["identifier"]),
+    "RESPOND_FRIEND_REQUEST": ("friend", "respond_friend_request", ["request_id", "action"]),
+}
+
+
+def execute_confirmed_action(action_type: str, action_payload: Dict[str, Any], token: str) -> Dict[str, Any]:
+    """Runs a proposal the user confirmed, through the MCP tool that owns it."""
+    spec = CONFIRMED_ACTIONS.get(action_type)
+    if not spec:
         return {"error": f"Unknown action type '{action_type}'"}
+    server, tool_name, keys = spec
+    arguments = {k: action_payload.get(k) for k in keys if action_payload.get(k) is not None}
+    try:
+        result = MCPToolSession(token).call(server, tool_name, **arguments)
     except Exception as e:
         return {"error": str(e)}
+    if not isinstance(result, dict):
+        return {"message": str(result)}
+    return result

@@ -47,7 +47,7 @@ assistant-backend/
 
 1. Install dependencies:
    ```bash
-   pip install fastapi uvicorn google-genai langchain-core fastmcp pymongo python-dotenv requests pyjwt
+   pip install -r requirements.txt
    ```
 2. Configure `.env`:
    ```env
@@ -61,3 +61,19 @@ assistant-backend/
    ```bash
    python app.py
    ```
+
+
+## How tools, identity and HITL work
+
+* **Tools over MCP:** the agent calls its tools through a FastMCP client on the in-memory
+  transport (`tools/mcp_client.py`), so every call is a real MCP `tools/call` request. The same
+  servers run standalone: `python mcp_servers/run_mcp_all.py trip` (STDIO) or `... trip --http 9101`.
+* **Session identity:** the Clerk JWT is verified (`clerk_auth.py`). Tools take no token
+  argument; the token comes from the session (`tools/identity.py`), so the model cannot choose
+  whose data a tool touches. SplitMate checks the token again on every call.
+* **HITL gate:** the model only has `propose_*` tools for writes. They validate members and
+  sums against real trip data and return `MEMBER_NOT_FOUND` / `MATHEMATICAL_MISMATCH` instead of
+  a proposal. A valid proposal is stored server-side; `POST /api/assistant/confirm-action` takes
+  only its `proposal_id`, claims it atomically (`PENDING -> EXECUTING`) and runs the stored
+  payload, so it cannot be altered by the client or executed twice. Write tools carry
+  `destructiveHint` so external MCP hosts also ask before running them.

@@ -4,6 +4,7 @@ import { useAuth } from '@clerk/clerk-react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SPLITMATE_API, PLANNER_API } from '../config/api';
+import SettleUpPanel from '../components/SettleUpPanel';
 import { CategoryPieChart, SpendingBarChart } from '../components/Charts/DashboardCharts';
 import { 
   ArrowLeft, 
@@ -780,6 +781,8 @@ export default function TripDetails() {
 
       {/* 3. SPLIT MATRIX TAB (With Legacy Color Coding: Owes in Red, Gets in Green) */}
       {activeTab === 'matrix' && (
+        <>
+        <SettleUpPanel tripId={tripId} getToken={getToken} refreshKey={trip?.updatedAt} />
         <div className="card" style={{ overflowX: 'auto' }}>
           <div style={{ marginBottom: '16px' }}>
             <h3 style={{ fontSize: '1.2rem', fontWeight: 600, margin: 0 }}>Settlement Matrix</h3>
@@ -838,6 +841,7 @@ export default function TripDetails() {
             </table>
           )}
         </div>
+        </>
       )}
 
       {/* 4. EXPENSE LOG TAB (Clean Card Layout with Populated Names & Badges) */}

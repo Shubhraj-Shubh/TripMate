@@ -8,10 +8,10 @@ FastAPI & **LangGraph** multi-agent microservice that generates multi-day travel
 
 ```
 planner-backend/
-├── app.py          # FastAPI REST endpoints (/api/travel/plan, /api/travel/saved)
+├── app.py          # FastAPI REST endpoints (/api/travel, /api/travel/approve, /api/travel/saved)
 ├── graph.py        # LangGraph StateGraph compiled with in-memory checkpointer
 ├── nodes.py        # Specialist agent nodes (Questionnaire, Supervisor, Flight/Transit, Hotel, Weather, Budget, Itinerary)
-├── mcp_tools.py    # Travel tool integrations (Tavily AI Search, RailRadar Trains, OpenWeather)
+├── mcp_tools.py    # Travel tool integrations (Tavily, AviationStack, RailRadar, OpenWeather)
 ├── state.py        # TypedDict AgentState & TripConstraints
 ├── reducer.py      # Trace item creation & Markdown text cleaner
 ├── db.py           # MongoDB persistence for drafts (planner_sessions) & published plans (saveditineraries)
@@ -65,3 +65,35 @@ planner-backend/
    ```bash
    python app.py
    ```
+
+
+## How the graph works
+
+```
+START -> guardrail -> supervisor --+--> flight_agent  (transit sub-graph, see below)
+           |                       +--> hotel_agent
+           +-> END (not travel)    +--> weather_agent
+                                   +--> budget_agent
+                                   +--> itinerary_agent
+                                            | fan-in
+                                     human_approval (draft)
+                                            |
+                                     review_gate  <- interrupt(), waits for the user
+                                      approved | feedback
+                                     final_agent | -> supervisor (re-plan)
+```
+
+* **Parallel fan-out:** `route_after_supervisor` returns a list of nodes, so all selected
+  specialists run in one superstep. `execution_trace` uses `operator.add`, so parallel
+  branches append instead of overwriting.
+* **Transit sub-graph** (`transit_graph.py`): a second supervisor routes to four transit
+  specialists in parallel: flights (AviationStack schedules + Tavily fares), trains
+  (RailRadar `/v1/trains/between/{from}/{to}`, Tavily fallback), intercity buses and local
+  commute (Tavily). One LLM call routes and resolves IATA / station codes, one synthesises.
+* **Human in the loop:** `review_gate` calls LangGraph `interrupt()`. `POST /api/travel/approve`
+  resumes the paused run with `Command(resume=...)`. With `MONGO_URI` set the checkpointer is
+  `MongoDBSaver`, so a draft waiting for review survives restarts.
+* **Auth:** every endpoint verifies the Clerk session JWT (`clerk_auth.py`) and takes the user
+  id from it. Saved plans are always scoped to that user.
+* **LangSmith:** set `LANGSMITH_TRACING=true`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`.
+  LangGraph traces every node; Gemini calls and travel APIs appear as child `llm` / `tool` spans.
